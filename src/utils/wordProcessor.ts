@@ -7,6 +7,7 @@ import {
   convertMillimetersToTwip,
 } from 'docx';
 import JSZip from 'jszip';
+import type { Language } from '../i18n/translations';
 import { CandidateBlock, HeadingItem, OutputFileItem } from '../types/toc';
 import { isOle2BinaryDoc, parseBinaryDocToParagraphItems } from './binaryDocParser';
 import { buildStandaloneTocDocx, injectTocAndFooterIntoDocx } from './docxBuilder';
@@ -370,10 +371,15 @@ async function convertLegacyDocBufferToDocxZip(buffer: ArrayBuffer): Promise<JSZ
  */
 export async function processWordDocument(
   file: File,
-  onProgress?: (stepLabel: string, progress: number) => void
+  onProgress?: (stepLabel: string, progress: number) => void,
+  language: Language = 'vi'
 ): Promise<WordProcessResult> {
+  const isEn = language === 'en';
   const baseName = getBaseName(file.name);
-  onProgress?.('Đang đọc cấu trúc tài liệu Word...', 15);
+  onProgress?.(
+    isEn ? 'Reading Word document structure...' : 'Đang đọc cấu trúc tài liệu Word...',
+    15
+  );
 
   const arrayBuffer = await file.arrayBuffer();
   let zip: JSZip;
@@ -385,12 +391,20 @@ export async function processWordDocument(
       throw new Error('Not a standard OOXML docx');
     }
   } catch {
-    onProgress?.('Đang chuyển đổi định dạng .doc cũ sang .docx...', 25);
+    onProgress?.(
+      isEn ? 'Converting legacy .doc format to .docx...' : 'Đang chuyển đổi định dạng .doc cũ sang .docx...',
+      25
+    );
     originalHtmlSource = extractWordHtmlSource(arrayBuffer);
     zip = await convertLegacyDocBufferToDocxZip(arrayBuffer);
   }
 
-  onProgress?.('Đang phân tích đề mục & ghép dòng tiêu đề (VI/EN)...', 40);
+  onProgress?.(
+    isEn
+      ? 'Analyzing headings & merging wrapped titles (EN/VI)...'
+      : 'Đang phân tích đề mục & ghép dòng tiêu đề (VI/EN)...',
+    40
+  );
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   const docXmlStr = await zip.file('word/document.xml')!.async('string');
@@ -400,7 +414,9 @@ export async function processWordDocument(
 
   const body = xmlDoc.getElementsByTagNameNS(wNs, 'body')[0];
   if (!body) {
-    throw new Error('Không tìm thấy nội dung văn bản trong tệp Word.');
+    throw new Error(
+      isEn ? 'No text content found in Word document.' : 'Không tìm thấy nội dung văn bản trong tệp Word.'
+    );
   }
 
   const directParagraphs: Element[] = [];
@@ -529,7 +545,10 @@ export async function processWordDocument(
 
   // THỬ NGHIỆM 1: Nhận diện Mục Lục thông minh bằng Gemini LLM API nếu đã cấu hình Key
   if (hasGeminiApiKey()) {
-    onProgress?.('Đang phân tích cấu trúc đề mục tự động bằng AI...', 40);
+    onProgress?.(
+      isEn ? 'Analyzing heading structure with AI...' : 'Đang phân tích cấu trúc đề mục tự động bằng AI...',
+      40
+    );
     try {
       const candidateParas = candidateBlocks.map((b) => ({
         index: b.paragraphIndex,
@@ -545,8 +564,12 @@ export async function processWordDocument(
           const pct = Math.min(65, 40 + Math.round((completed / Math.max(1, total)) * 25));
           onProgress?.(
             total > 1
-              ? `Đang phân tích đề mục bằng AI (khúc ${completed}/${total})...`
-              : 'Đang phân tích cấu trúc đề mục bằng AI...',
+              ? isEn
+                ? `Analyzing headings with AI (chunk ${completed}/${total})...`
+                : `Đang phân tích đề mục bằng AI (khúc ${completed}/${total})...`
+              : isEn
+                ? 'Analyzing heading structure with AI...'
+                : 'Đang phân tích cấu trúc đề mục bằng AI...',
             pct
           );
         },
@@ -694,7 +717,12 @@ export async function processWordDocument(
       return p;
     });
 
-  onProgress?.('Đang dàn trang, cập nhật số trang Mục lục & xuất PDF in ấn...', 70);
+  onProgress?.(
+    isEn
+      ? 'Paginating, syncing TOC page numbers & generating print PDF...'
+      : 'Đang dàn trang, cập nhật số trang Mục lục & xuất PDF in ấn...',
+    70
+  );
 
   const { pdfBytes, syncedHeadings, totalPages } = await renderWordPrintPdfAndSyncToc(
     smartBaseName,
@@ -702,7 +730,12 @@ export async function processWordDocument(
     finalBodyParagraphs
   );
 
-  onProgress?.('Đang đóng gói tệp Word (bảo toàn định dạng gốc) & Mục lục rời...', 90);
+  onProgress?.(
+    isEn
+      ? 'Packaging Word file (preserving formatting) & standalone TOC...'
+      : 'Đang đóng gói tệp Word (bảo toàn định dạng gốc) & Mục lục rời...',
+    90
+  );
 
   const modifiedWordBlob = originalHtmlSource
     ? injectTocIntoWordHtmlDoc(originalHtmlSource, smartBaseName, syncedHeadings)
@@ -720,6 +753,7 @@ export async function processWordDocument(
       url: URL.createObjectURL(modifiedWordBlob),
       kind: 'docx',
       description: 'Tệp Word gốc giữ nguyên 100% định dạng, đã chèn Mục lục ở đầu',
+      descriptionKey: 'wordWithToc',
     },
     {
       name: `[Mục Lục] ${smartBaseName}.docx`,
@@ -727,6 +761,7 @@ export async function processWordDocument(
       url: URL.createObjectURL(standaloneDocxBlob),
       kind: 'docx',
       description: 'Tệp Word Mục lục rời độc lập',
+      descriptionKey: 'wordStandaloneToc',
     },
     {
       name: `${smartBaseName} (in ấn).pdf`,
@@ -734,10 +769,11 @@ export async function processWordDocument(
       url: URL.createObjectURL(printPdfBlob),
       kind: 'pdf',
       description: 'Tệp PDF xuất bản chuẩn in ấn (đã đồng bộ số trang Mục lục)',
+      descriptionKey: 'wordPrintPdf',
     },
   ];
 
-  onProgress?.('Hoàn tất!', 100);
+  onProgress?.(isEn ? 'Completed!' : 'Hoàn tất!', 100);
 
   return {
     baseName: smartBaseName,
@@ -790,6 +826,7 @@ export async function rebuildWordOutputs(
       url: URL.createObjectURL(modifiedWordBlob),
       kind: 'docx',
       description: 'Tệp Word gốc giữ nguyên 100% định dạng, đã chèn Mục lục ở đầu',
+      descriptionKey: 'wordWithToc',
     },
     {
       name: `[Mục Lục] ${baseName}.docx`,
@@ -797,6 +834,7 @@ export async function rebuildWordOutputs(
       url: URL.createObjectURL(standaloneDocxBlob),
       kind: 'docx',
       description: 'Tệp Word Mục lục rời độc lập',
+      descriptionKey: 'wordStandaloneToc',
     },
     {
       name: `${baseName} (in ấn).pdf`,
@@ -804,6 +842,7 @@ export async function rebuildWordOutputs(
       url: URL.createObjectURL(printPdfBlob),
       kind: 'pdf',
       description: 'Tệp PDF xuất bản chuẩn in ấn (đã đồng bộ số trang Mục lục)',
+      descriptionKey: 'wordPrintPdf',
     },
   ];
 }

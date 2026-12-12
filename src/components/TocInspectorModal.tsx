@@ -50,7 +50,7 @@ export const TocInspectorModal: React.FC<TocInspectorModalProps> = ({
       {
         id: `custom-${Date.now()}`,
         level: 1,
-        title: 'NEW CHAPTER: SECTION TITLE',
+        title: t.tocModal.defaultNewHeadingTitle,
         pageNumber: lastPage,
       },
     ]);

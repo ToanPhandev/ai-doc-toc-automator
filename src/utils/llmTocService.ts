@@ -8,6 +8,7 @@
 
 import { PDFDocument } from 'pdf-lib';
 import { FALLBACK_GEMINI_MODEL, getActiveGeminiModel } from '../config/aiConfig';
+import type { Language } from '../i18n/translations';
 
 const STORAGE_KEY = 'doc_automator_gemini_api_key';
 const VISION_API_TIMEOUT_MS = 90000; // 90 giây cho luồng Vision OCR đọc hình ảnh PDF Scan
@@ -77,6 +78,7 @@ export interface PdfPageInputForLlm {
 }
 
 export interface PdfLlmOptions {
+  language?: Language;
   onChunkProgress?: (completed: number, total: number, rangeLabel?: string) => void;
 }
 
@@ -654,7 +656,28 @@ async function slicePdfToBase64ForBatch(
   return arrayBufferToBase64(slicedBuffer);
 }
 
-function formatGeminiHttpError(status: number, model: string, apiMessage?: string): string {
+function formatGeminiHttpError(
+  status: number,
+  model: string,
+  apiMessage?: string,
+  language: Language = 'vi'
+): string {
+  if (language === 'en') {
+    if (status === 404) {
+      return `AI model "${model}" was not found or is unsupported (HTTP 404). Please check VITE_GEMINI_MODEL in .env / Vercel.`;
+    }
+    if (status === 429) {
+      return `Gemini API quota exceeded for model "${model}" (HTTP 429). Please try again in a few minutes.`;
+    }
+    if (status === 401 || status === 403) {
+      return `Invalid Gemini API Key or insufficient permissions (HTTP ${status}).`;
+    }
+    if (status === 503) {
+      return `Gemini API server is overloaded (HTTP 503). Please try again later.`;
+    }
+    return `Gemini API error (${model}, HTTP ${status})${apiMessage ? `: ${apiMessage}` : ''}.`;
+  }
+
   if (status === 404) {
     return `Mô hình AI "${model}" không tồn tại hoặc không hỗ trợ (HTTP 404). Vui lòng kiểm tra biến VITE_GEMINI_MODEL trong .env / Vercel.`;
   }
@@ -722,7 +745,8 @@ async function requestScannedPdfBatchWithGemini(
   endPage: number,
   isFirstBatch: boolean,
   carryOver?: { lastTitle: string; lastPage: number },
-  missingArticlesHint?: number[]
+  missingArticlesHint?: number[],
+  language: Language = 'vi'
 ): Promise<{ data: LlmPdfTocResponse | null; errorReason?: string }> {
   const titleAndPageNumRules = isFirstBatch
     ? `1. "document_title": BẮT BUỘC LÀ TÊN CHÍNH THỨC CỦA VĂN BẢN (VD: "LUẬT NUÔI CON NUÔI", "LUẬT HỘ TỊCH", "BỘ LUẬT DÂN SỰ", "NGHỊ ĐỊNH QUY ĐỊNH CHI TIẾT...").
@@ -824,7 +848,7 @@ ${titleAndPageNumRules}
     if (!response.ok) {
       const errJson = await response.json().catch(() => ({}));
       const apiMsg = errJson?.error?.message as string | undefined;
-      const errorReason = formatGeminiHttpError(response.status, model, apiMsg);
+      const errorReason = formatGeminiHttpError(response.status, model, apiMsg, language);
       console.warn(`Gemini Vision API (${model}) returned error status:`, response.status, apiMsg || '');
       return { data: null, errorReason };
     }
@@ -832,12 +856,24 @@ ${titleAndPageNumRules}
     const data = await response.json();
     const rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawJsonText) {
-      return { data: null, errorReason: 'Gemini API trả về nội dung trống.' };
+      return {
+        data: null,
+        errorReason:
+          language === 'en'
+            ? 'Gemini API returned an empty response.'
+            : 'Gemini API trả về nội dung trống.',
+      };
     }
 
     const parsed: LlmPdfTocResponse = JSON.parse(rawJsonText);
     if (!parsed.toc_items || !Array.isArray(parsed.toc_items)) {
-      return { data: null, errorReason: 'Dữ liệu mục lục từ Gemini API không đúng định dạng.' };
+      return {
+        data: null,
+        errorReason:
+          language === 'en'
+            ? 'Invalid Table of Contents format returned by Gemini API.'
+            : 'Dữ liệu mục lục từ Gemini API không đúng định dạng.',
+      };
     }
 
     parsed.toc_items = parsed.toc_items.map((item) => ({
@@ -850,13 +886,22 @@ ${titleAndPageNumRules}
   } catch (err: unknown) {
     clearTimeout(timer);
     if (err instanceof Error && err.name === 'AbortError') {
-      const errorReason = `Quá thời gian chờ Gemini Vision API (${VISION_API_TIMEOUT_MS / 1000}s).`;
+      const errorReason =
+        language === 'en'
+          ? `Gemini Vision API timed out (${VISION_API_TIMEOUT_MS / 1000}s).`
+          : `Quá thời gian chờ Gemini Vision API (${VISION_API_TIMEOUT_MS / 1000}s).`;
       console.warn(`Gemini Vision API (${model}) PDF Scan bị timeout sau ${VISION_API_TIMEOUT_MS / 1000}s.`);
       return { data: null, errorReason };
     }
     const msg = err instanceof Error ? err.message : String(err);
     console.warn(`Lỗi khi gọi Gemini Vision API (${model}) cho PDF Scan:`, err);
-    return { data: null, errorReason: `Lỗi kết nối Gemini Vision API: ${msg}` };
+    return {
+      data: null,
+      errorReason:
+        language === 'en'
+          ? `Gemini Vision API connection error: ${msg}`
+          : `Lỗi kết nối Gemini Vision API: ${msg}`,
+    };
   }
 }
 
@@ -872,7 +917,12 @@ export async function extractTocFromScannedPdfWithGemini(
   const apiKey = getStoredApiKey();
   if (!apiKey || !pdfBuffer || pdfBuffer.byteLength === 0) return null;
 
+  const language: Language = options?.language || 'vi';
   const model = getActiveGeminiModel();
+  const defaultFailReason =
+    language === 'en'
+      ? 'Could not recognize scanned PDF via Gemini Vision API.'
+      : 'Không thể nhận diện PDF scan bằng Gemini Vision API.';
 
   let srcDoc: PDFDocument;
   let totalPages = 1;
@@ -889,7 +939,10 @@ export async function extractTocFromScannedPdfWithGemini(
       fileName,
       1,
       1,
-      true
+      true,
+      undefined,
+      undefined,
+      language
     );
     options?.onChunkProgress?.(1, 1, '1');
     if (!single.data) {
@@ -897,7 +950,7 @@ export async function extractTocFromScannedPdfWithGemini(
         document_title: '',
         has_existing_page_numbers: false,
         toc_items: [],
-        error_reason: single.errorReason || 'Không thể nhận diện PDF scan bằng Gemini Vision API.',
+        error_reason: single.errorReason || defaultFailReason,
       };
     }
     return single.data;
@@ -938,7 +991,8 @@ export async function extractTocFromScannedPdfWithGemini(
       endPage,
       isFirst,
       carryOver,
-      missingHint
+      missingHint,
+      language
     );
   };
 
@@ -1031,7 +1085,7 @@ export async function extractTocFromScannedPdfWithGemini(
       document_title: '',
       has_existing_page_numbers: false,
       toc_items: [],
-      error_reason: lastErrorReason || 'Không thể nhận diện PDF scan bằng Gemini Vision API.',
+      error_reason: lastErrorReason || defaultFailReason,
     };
   }
 

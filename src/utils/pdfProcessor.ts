@@ -1,6 +1,7 @@
 import { PDFDocument, rgb } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.js?url';
+import type { Language } from '../i18n/translations';
 import { CandidateBlock, HeadingItem, OutputFileItem } from '../types/toc';
 import { buildStandaloneTocDocx } from './docxBuilder';
 import { embedVietnameseSerifFonts } from './fontLoader';
@@ -341,10 +342,15 @@ async function mergeTocAndContentPdfs(
  */
 export async function processPdfDocument(
   file: File,
-  onProgress?: (stepLabel: string, progress: number) => void
+  onProgress?: (stepLabel: string, progress: number) => void,
+  language: Language = 'vi'
 ): Promise<PdfProcessResult> {
+  const isEn = language === 'en';
   const baseName = getBaseName(file.name);
-  onProgress?.('Đang đọc cấu trúc & tọa độ văn bản PDF...', 15);
+  onProgress?.(
+    isEn ? 'Reading PDF structure & text coordinates...' : 'Đang đọc cấu trúc & tọa độ văn bản PDF...',
+    15
+  );
 
   const originalBuffer = await file.arrayBuffer();
   const pdfTask = pdfjsLib.getDocument({ data: originalBuffer.slice(0) });
@@ -468,18 +474,29 @@ export async function processPdfDocument(
   // THỬ NGHIỆM 1: Nhận diện Mục Lục thông minh bằng Gemini LLM API nếu đã cấu hình Key
   if (isScannedPdf) {
     if (!hasGeminiApiKey()) {
-      scanWarningMessage =
-        'Chưa cấu hình Gemini API Key (VITE_GEMINI_API_KEY) nên không thể nhận diện nội dung PDF dạng ảnh scan.';
+      scanWarningMessage = isEn
+        ? 'Gemini API Key (VITE_GEMINI_API_KEY) is not configured, so the scanned PDF cannot be recognized.'
+        : 'Chưa cấu hình Gemini API Key (VITE_GEMINI_API_KEY) nên không thể nhận diện nội dung PDF dạng ảnh scan.';
     } else {
-      onProgress?.('Phát hiện PDF scan dạng ảnh: Đang nhận diện nội dung văn bản bằng AI...', 35);
+      onProgress?.(
+        isEn
+          ? 'Scanned PDF detected: Recognizing text content with AI...'
+          : 'Phát hiện PDF scan dạng ảnh: Đang nhận diện nội dung văn bản bằng AI...',
+        35
+      );
       try {
         const scanResult = await extractTocFromScannedPdfWithGemini(originalBuffer, file.name, {
+          language,
           onChunkProgress: (completed, total, rangeLabel) => {
             const pct = Math.min(70, 35 + Math.round((completed / Math.max(1, total)) * 35));
             onProgress?.(
               total > 1
-                ? `Đang đọc PDF scan bằng AI (đợt ${completed}/${total}, trang ${rangeLabel || ''})...`
-                : 'Đang nhận diện nội dung PDF scan bằng AI...',
+                ? isEn
+                  ? `Reading scanned PDF with AI (batch ${completed}/${total}, pages ${rangeLabel || ''})...`
+                  : `Đang đọc PDF scan bằng AI (đợt ${completed}/${total}, trang ${rangeLabel || ''})...`
+                : isEn
+                  ? 'Recognizing scanned PDF content with AI...'
+                  : 'Đang nhận diện nội dung PDF scan bằng AI...',
               pct
             );
           },
@@ -513,19 +530,30 @@ export async function processPdfDocument(
       } catch (e) {
         console.warn('Lỗi khi gọi Gemini Vision API cho PDF scan:', e);
         scanWarningMessage =
-          e instanceof Error ? e.message : 'Lỗi khi gọi Gemini Vision API cho PDF scan.';
+          e instanceof Error
+            ? e.message
+            : isEn
+              ? 'Error calling Gemini Vision API for scanned PDF.'
+              : 'Lỗi khi gọi Gemini Vision API cho PDF scan.';
       }
     }
   } else if (hasGeminiApiKey()) {
-    onProgress?.('Đang phân tích cấu trúc đề mục tự động bằng AI...', 35);
+    onProgress?.(
+      isEn ? 'Analyzing heading structure with AI...' : 'Đang phân tích cấu trúc đề mục tự động bằng AI...',
+      35
+    );
     try {
       const llmResult = await extractTocFromPdfWithGemini(pagesTextForLlm, file.name, {
         onChunkProgress: (completed, total, rangeLabel) => {
           const pct = Math.min(70, 35 + Math.round((completed / Math.max(1, total)) * 35));
           onProgress?.(
             total > 1
-              ? `Đang phân tích đề mục PDF bằng AI (khúc ${completed}/${total}, trang ${rangeLabel || ''})...`
-              : 'Đang phân tích cấu trúc đề mục tự động bằng AI...',
+              ? isEn
+                ? `Analyzing PDF headings with AI (chunk ${completed}/${total}, pages ${rangeLabel || ''})...`
+                : `Đang phân tích đề mục PDF bằng AI (khúc ${completed}/${total}, trang ${rangeLabel || ''})...`
+              : isEn
+                ? 'Analyzing heading structure with AI...'
+                : 'Đang phân tích cấu trúc đề mục tự động bằng AI...',
             pct
           );
         },
@@ -631,15 +659,24 @@ export async function processPdfDocument(
       smartBaseName = baseName;
       headings = [];
       if (!scanWarningMessage) {
-        scanWarningMessage =
-          'Không thể nhận diện mục lục từ PDF dạng ảnh scan. Hệ thống đã giữ nguyên trang gốc (không đóng đè số trang).';
+        scanWarningMessage = isEn
+          ? 'Could not extract TOC from this scanned PDF. Original pages were preserved without stamping duplicate page numbers.'
+          : 'Không thể nhận diện mục lục từ PDF dạng ảnh scan. Hệ thống đã giữ nguyên trang gốc (không đóng đè số trang).';
       }
     } else {
-      onProgress?.('Đang kiểm tra số trang vùng Header / Footer (Cục bộ)...', 40);
+      onProgress?.(
+        isEn ? 'Checking Header / Footer page numbers (Local)...' : 'Đang kiểm tra số trang vùng Header / Footer (Cục bộ)...',
+        40
+      );
       hasExisting = localDetectRes.hasExisting;
       pageMap = localDetectRes.pageMap;
 
-      onProgress?.('Đang trích xuất đề mục & ghép dòng tiêu đề thông minh (VI/EN)...', 65);
+      onProgress?.(
+        isEn
+          ? 'Extracting headings & merging wrapped titles (EN/VI)...'
+          : 'Đang trích xuất đề mục & ghép dòng tiêu đề thông minh (VI/EN)...',
+        65
+      );
       const candidateBlocks = buildCandidateBlocksFromPages(pagesTokens, pageMap);
       headings = parseHeadingsFromBlocks(candidateBlocks, medianFontSize);
 
@@ -650,14 +687,24 @@ export async function processPdfDocument(
 
   let workingContentPdfBytes: Uint8Array | ArrayBuffer = originalBuffer;
   if (!hasExisting) {
-    onProgress?.('PDF chưa có số trang: Đang đánh số trang tự động vào giữa Footer...', 75);
+    onProgress?.(
+      isEn
+        ? 'No page numbers detected: Stamping centered footer page numbers...'
+        : 'PDF chưa có số trang: Đang đánh số trang tự động vào giữa Footer...',
+      75
+    );
     workingContentPdfBytes = await stampCenterFooterPageNumbersOnPdf(originalBuffer);
     for (let i = 0; i < numPages; i++) {
       pageMap.set(i, i + 1);
     }
   }
 
-  onProgress?.('Đang khởi tạo [Mục Lục].docx, [Mục Lục].pdf & gộp bản in ấn...', 85);
+  onProgress?.(
+    isEn
+      ? 'Generating [TOC].docx, [TOC].pdf & merging print-ready PDF...'
+      : 'Đang khởi tạo [Mục Lục].docx, [Mục Lục].pdf & gộp bản in ấn...',
+    85
+  );
 
   const outputs = await buildPdfFlowOutputs(
     smartBaseName,
@@ -665,7 +712,7 @@ export async function processPdfDocument(
     workingContentPdfBytes
   );
 
-  onProgress?.('Hoàn tất!', 100);
+  onProgress?.(isEn ? 'Completed!' : 'Hoàn tất!', 100);
 
   return {
     baseName: smartBaseName,
@@ -711,6 +758,7 @@ export async function buildPdfFlowOutputs(
       url: URL.createObjectURL(tocDocxBlob),
       kind: 'docx',
       description: 'Tệp Word mục lục rời (chuẩn Tab Leader chấm bi, dễ chỉnh sửa thủ công)',
+      descriptionKey: 'pdfStandaloneTocDocx',
     },
     {
       name: `[Mục Lục] ${baseName}.pdf`,
@@ -718,6 +766,7 @@ export async function buildPdfFlowOutputs(
       url: URL.createObjectURL(tocPdfBlob),
       kind: 'pdf',
       description: 'Tệp PDF mục lục rời',
+      descriptionKey: 'pdfStandaloneTocPdf',
     },
     {
       name: `${baseName} (in ấn).pdf`,
@@ -725,6 +774,7 @@ export async function buildPdfFlowOutputs(
       url: URL.createObjectURL(mergedPdfBlob),
       kind: 'pdf',
       description: 'Tệp PDF gộp hoàn chỉnh (Mục lục ở đầu + Nội dung gốc giữ nguyên con dấu)',
+      descriptionKey: 'pdfMergedPrint',
     },
   ];
 }

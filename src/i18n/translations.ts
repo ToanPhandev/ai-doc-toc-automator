@@ -1,6 +1,9 @@
+import type { OutputDescriptionKey } from '../types/toc';
+
 export type Language = 'vi' | 'en';
 
 export interface Translations {
+  pageTitle: string;
   header: {
     title: string;
     subtitle: string;
@@ -34,6 +37,8 @@ export interface Translations {
     stampedPagesBadge: string;
     pagesSuffix: string;
     scanWarningTitle: string;
+    tocPreviewHeading: string;
+    outputFilesLabel: string;
   };
   tocModal: {
     title: string;
@@ -48,6 +53,7 @@ export interface Translations {
     savingBtn: string;
     cancelBtn: string;
     deleteTooltip: string;
+    defaultNewHeadingTitle: string;
   };
   pdfModal: {
     previewPrefix: string;
@@ -63,10 +69,12 @@ export interface Translations {
     clearList: string;
     zipFileName: string;
   };
+  outputDescriptions: Record<OutputDescriptionKey, string>;
 }
 
 export const translations: Record<Language, Translations> = {
   vi: {
+    pageTitle: 'Tự Động Hóa Mục Lục & Đánh Số Trang Tài Liệu (VI/EN)',
     header: {
       title: 'AutoTOC & PageNumber',
       subtitle: 'Tự động tạo Mục lục, bảo toàn định dạng & đổi tên thông minh',
@@ -100,6 +108,8 @@ export const translations: Record<Language, Translations> = {
       stampedPagesBadge: 'Đóng dấu số trang chân trang',
       pagesSuffix: 'trang',
       scanWarningTitle: 'Cảnh báo nhận diện PDF Scan',
+      tocPreviewHeading: 'MỤC LỤC',
+      outputFilesLabel: 'Tệp đầu ra',
     },
     tocModal: {
       title: 'Chỉnh sửa danh sách Mục lục',
@@ -114,6 +124,7 @@ export const translations: Record<Language, Translations> = {
       savingBtn: 'Đang tạo lại...',
       cancelBtn: 'Hủy bỏ',
       deleteTooltip: 'Xóa đề mục',
+      defaultNewHeadingTitle: 'CHƯƠNG MỚI: TIÊU ĐỀ MỤC',
     },
     pdfModal: {
       previewPrefix: 'Xem trước:',
@@ -129,8 +140,17 @@ export const translations: Record<Language, Translations> = {
       clearList: 'Xóa danh sách',
       zipFileName: 'Ket_Qua_Muc_Luc_In_An',
     },
+    outputDescriptions: {
+      wordWithToc: 'Tệp Word gốc giữ nguyên 100% định dạng, đã chèn Mục lục ở đầu',
+      wordStandaloneToc: 'Tệp Word Mục lục rời độc lập',
+      wordPrintPdf: 'Tệp PDF xuất bản chuẩn in ấn (đã đồng bộ số trang Mục lục)',
+      pdfStandaloneTocDocx: 'Tệp Word mục lục rời (chuẩn Tab Leader chấm bi, dễ chỉnh sửa thủ công)',
+      pdfStandaloneTocPdf: 'Tệp PDF mục lục rời',
+      pdfMergedPrint: 'Tệp PDF gộp hoàn chỉnh (Mục lục ở đầu + Nội dung gốc giữ nguyên con dấu)',
+    },
   },
   en: {
+    pageTitle: 'AutoTOC & PageNumber - Document TOC & Pagination (EN/VI)',
     header: {
       title: 'AutoTOC & PageNumber',
       subtitle: 'Automated Tab Leader TOC, formatting preservation & smart naming',
@@ -164,6 +184,8 @@ export const translations: Record<Language, Translations> = {
       stampedPagesBadge: 'Stamped footer page numbers',
       pagesSuffix: 'pages',
       scanWarningTitle: 'Scanned PDF OCR Warning',
+      tocPreviewHeading: 'TABLE OF CONTENTS',
+      outputFilesLabel: 'Output Files',
     },
     tocModal: {
       title: 'Edit Table of Contents',
@@ -178,6 +200,7 @@ export const translations: Record<Language, Translations> = {
       savingBtn: 'Rebuilding...',
       cancelBtn: 'Cancel',
       deleteTooltip: 'Remove heading',
+      defaultNewHeadingTitle: 'NEW CHAPTER: SECTION TITLE',
     },
     pdfModal: {
       previewPrefix: 'Preview:',
@@ -192,6 +215,14 @@ export const translations: Record<Language, Translations> = {
       zipping: 'Compressing ZIP...',
       clearList: 'Clear List',
       zipFileName: 'Print_TOC_Results',
+    },
+    outputDescriptions: {
+      wordWithToc: 'Original Word file with 100% preserved formatting and inserted TOC',
+      wordStandaloneToc: 'Standalone Word Table of Contents file',
+      wordPrintPdf: 'Print-ready PDF (with synchronized TOC page numbers)',
+      pdfStandaloneTocDocx: 'Standalone Word TOC (dot Tab Leaders, easy manual editing)',
+      pdfStandaloneTocPdf: 'Standalone PDF Table of Contents',
+      pdfMergedPrint: 'Complete merged PDF (TOC prepended + original content & stamps preserved)',
     },
   },
 };

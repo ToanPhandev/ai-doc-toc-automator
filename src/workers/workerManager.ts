@@ -1,3 +1,4 @@
+import type { Language } from '../i18n/translations';
 import { getStoredApiKey } from '../utils/llmTocService';
 import type { WorkerResponse, WorkerTaskRequest } from './docWorker';
 
@@ -20,7 +21,8 @@ export function executeTaskWithWorker(
   file: File,
   taskId: string,
   flow: 'A' | 'B',
-  onProgress: (stepLabel: string, progress: number) => void
+  onProgress: (stepLabel: string, progress: number) => void,
+  language: Language = 'vi'
 ): Promise<DocumentTaskResult> {
   return new Promise((resolve, reject) => {
     try {
@@ -53,6 +55,7 @@ export function executeTaskWithWorker(
         flow,
         file,
         apiKey: getStoredApiKey(),
+        language,
       };
       worker.postMessage(request);
     } catch (err) {
@@ -65,11 +68,12 @@ export async function processDocumentWithFallback(
   file: File,
   jobId: string,
   flow: 'A' | 'B',
-  onProgress: (stepLabel: string, progress: number) => void
+  onProgress: (stepLabel: string, progress: number) => void,
+  language: Language = 'vi'
 ): Promise<DocumentTaskResult> {
   if (canUseWorker()) {
     try {
-      return await executeTaskWithWorker(file, jobId, flow, onProgress);
+      return await executeTaskWithWorker(file, jobId, flow, onProgress, language);
     } catch (e) {
       console.warn('Worker execution failed, falling back to direct processing:', e);
     }
@@ -78,9 +82,9 @@ export async function processDocumentWithFallback(
   // Fallback sang luồng thường nếu môi trường không hỗ trợ Web Worker
   if (flow === 'A') {
     const { processWordDocument } = await import('../utils/wordProcessor');
-    return await processWordDocument(file, onProgress);
+    return await processWordDocument(file, onProgress, language);
   } else {
     const { processPdfDocument } = await import('../utils/pdfProcessor');
-    return await processPdfDocument(file, onProgress);
+    return await processPdfDocument(file, onProgress, language);
   }
 }

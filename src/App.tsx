@@ -44,7 +44,8 @@ export const App: React.FC = () => {
           flow,
           (stepLabel, progress) => {
             updateJobState(jobId, (prev) => ({ ...prev, stepLabel, progress }));
-          }
+          },
+          language
         );
 
         if (flow === 'A' && result.paragraphs) {

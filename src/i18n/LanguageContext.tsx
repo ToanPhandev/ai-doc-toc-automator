@@ -40,6 +40,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     document.documentElement.lang = language;
+    document.title = translations[language].pageTitle;
   }, [language]);
 
   const value: LanguageContextType = {

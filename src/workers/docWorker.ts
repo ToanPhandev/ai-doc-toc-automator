@@ -1,3 +1,4 @@
+import type { Language } from '../i18n/translations';
 import { HeadingItem, OutputFileItem } from '../types/toc';
 import { setRuntimeApiKey } from '../utils/llmTocService';
 import { processPdfDocument } from '../utils/pdfProcessor';
@@ -8,6 +9,7 @@ export interface WorkerTaskRequest {
   flow: 'A' | 'B';
   file: File;
   apiKey?: string;
+  language?: Language;
 }
 
 export type WorkerResponse =
@@ -46,20 +48,24 @@ export type WorkerResponse =
     };
 
 self.onmessage = async (e: MessageEvent<WorkerTaskRequest>) => {
-  const { taskId, flow, file, apiKey } = e.data;
+  const { taskId, flow, file, apiKey, language = 'vi' } = e.data;
   setRuntimeApiKey(apiKey);
 
   try {
     if (flow === 'A') {
-      const result = await processWordDocument(file, (stepLabel, progress) => {
-        const msg: WorkerResponse = {
-          type: 'progress',
-          taskId,
-          stepLabel,
-          progress,
-        };
-        self.postMessage(msg);
-      });
+      const result = await processWordDocument(
+        file,
+        (stepLabel, progress) => {
+          const msg: WorkerResponse = {
+            type: 'progress',
+            taskId,
+            stepLabel,
+            progress,
+          };
+          self.postMessage(msg);
+        },
+        language
+      );
 
       const doneMsg: WorkerResponse = {
         type: 'done',
@@ -73,15 +79,19 @@ self.onmessage = async (e: MessageEvent<WorkerTaskRequest>) => {
       };
       self.postMessage(doneMsg);
     } else {
-      const result = await processPdfDocument(file, (stepLabel, progress) => {
-        const msg: WorkerResponse = {
-          type: 'progress',
-          taskId,
-          stepLabel,
-          progress,
-        };
-        self.postMessage(msg);
-      });
+      const result = await processPdfDocument(
+        file,
+        (stepLabel, progress) => {
+          const msg: WorkerResponse = {
+            type: 'progress',
+            taskId,
+            stepLabel,
+            progress,
+          };
+          self.postMessage(msg);
+        },
+        language
+      );
 
       const doneMsg: WorkerResponse = {
         type: 'done',
@@ -101,7 +111,12 @@ self.onmessage = async (e: MessageEvent<WorkerTaskRequest>) => {
     const errorMsg: WorkerResponse = {
       type: 'error',
       taskId,
-      errorMessage: err instanceof Error ? err.message : 'Lỗi không xác định khi xử lý tệp.',
+      errorMessage:
+        err instanceof Error
+          ? err.message
+          : language === 'en'
+            ? 'Unknown error while processing file.'
+            : 'Lỗi không xác định khi xử lý tệp.',
     };
     self.postMessage(errorMsg);
   }

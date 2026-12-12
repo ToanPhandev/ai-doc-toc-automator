@@ -99,7 +99,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             <span className="relative flex h-2 w-2">
               <span className="inline-flex h-full w-full rounded-full bg-slate-400 opacity-75"></span>
             </span>
-            <span>{job.stepLabel}</span>
+            <span>{t.jobCard.statusQueued}</span>
           </div>
         </div>
       )}
@@ -176,7 +176,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                 {job.baseName}
               </div>
               <div className="mb-3 text-center text-sm font-bold uppercase sm:text-base">
-                TABLE OF CONTENTS / MỤC LỤC
+                {t.jobCard.tocPreviewHeading}
               </div>
 
               {job.headings.length === 0 ? (
@@ -212,7 +212,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
             <div>
               <div className="mb-2.5 flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  {job.outputs.length} {t.app.docListTitle}
+                  {job.outputs.length} {t.jobCard.outputFilesLabel}
                 </span>
                 {printPdfOutput && (
                   <button
@@ -251,7 +251,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
                           {out.name}
                         </p>
                         <p className="truncate text-[11px] text-slate-500">
-                          {out.description}
+                          {out.descriptionKey ? t.outputDescriptions[out.descriptionKey] : out.description}
                         </p>
                       </div>
                     </div>

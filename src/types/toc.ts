@@ -18,12 +18,21 @@ export interface CandidateBlock {
   isCentered?: boolean;
 }
 
+export type OutputDescriptionKey =
+  | 'wordWithToc'
+  | 'wordStandaloneToc'
+  | 'wordPrintPdf'
+  | 'pdfStandaloneTocDocx'
+  | 'pdfStandaloneTocPdf'
+  | 'pdfMergedPrint';
+
 export interface OutputFileItem {
   name: string;
   blob: Blob;
   url: string;
   kind: 'docx' | 'pdf';
   description: string;
+  descriptionKey?: OutputDescriptionKey;
 }
 
 export interface ProcessedJob {
