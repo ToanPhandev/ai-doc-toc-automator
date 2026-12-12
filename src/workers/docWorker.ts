@@ -1,4 +1,5 @@
 import { HeadingItem, OutputFileItem } from '../types/toc';
+import { setRuntimeApiKey } from '../utils/llmTocService';
 import { processPdfDocument } from '../utils/pdfProcessor';
 import { processWordDocument } from '../utils/wordProcessor';
 
@@ -6,6 +7,7 @@ export interface WorkerTaskRequest {
   taskId: string;
   flow: 'A' | 'B';
   file: File;
+  apiKey?: string;
 }
 
 export type WorkerResponse =
@@ -35,6 +37,7 @@ export type WorkerResponse =
       hadExistingPageNumbers: boolean;
       outputs: OutputFileItem[];
       workingContentPdfBytes: ArrayBuffer | Uint8Array;
+      warningMessage?: string;
     }
   | {
       type: 'error';
@@ -43,7 +46,8 @@ export type WorkerResponse =
     };
 
 self.onmessage = async (e: MessageEvent<WorkerTaskRequest>) => {
-  const { taskId, flow, file } = e.data;
+  const { taskId, flow, file, apiKey } = e.data;
+  setRuntimeApiKey(apiKey);
 
   try {
     if (flow === 'A') {
@@ -89,6 +93,7 @@ self.onmessage = async (e: MessageEvent<WorkerTaskRequest>) => {
         hadExistingPageNumbers: result.hadExistingPageNumbers,
         outputs: result.outputs,
         workingContentPdfBytes: result.workingContentPdfBytes,
+        warningMessage: result.warningMessage,
       };
       self.postMessage(doneMsg);
     }

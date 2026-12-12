@@ -33,6 +33,7 @@ export interface PdfProcessResult {
   totalPages: number;
   outputs: OutputFileItem[];
   workingContentPdfBytes: Uint8Array | ArrayBuffer;
+  warningMessage?: string;
 }
 
 interface RawPdfTextToken {
@@ -462,10 +463,14 @@ export async function processPdfDocument(
   let hasExisting = false;
   let pageMap = new Map<number, number>();
   let usedLlm = false;
+  let scanWarningMessage: string | undefined;
 
   // THỬ NGHIỆM 1: Nhận diện Mục Lục thông minh bằng Gemini LLM API nếu đã cấu hình Key
   if (isScannedPdf) {
-    if (hasGeminiApiKey()) {
+    if (!hasGeminiApiKey()) {
+      scanWarningMessage =
+        'Chưa cấu hình Gemini API Key (VITE_GEMINI_API_KEY) nên không thể nhận diện nội dung PDF dạng ảnh scan.';
+    } else {
       onProgress?.('Phát hiện PDF scan dạng ảnh: Đang nhận diện nội dung văn bản bằng AI...', 35);
       try {
         const scanResult = await extractTocFromScannedPdfWithGemini(originalBuffer, file.name, {
@@ -502,9 +507,13 @@ export async function processPdfDocument(
           for (let i = 0; i < numPages; i++) {
             pageMap.set(i, i + 1);
           }
+        } else if (scanResult?.error_reason) {
+          scanWarningMessage = scanResult.error_reason;
         }
       } catch (e) {
         console.warn('Lỗi khi gọi Gemini Vision API cho PDF scan:', e);
+        scanWarningMessage =
+          e instanceof Error ? e.message : 'Lỗi khi gọi Gemini Vision API cho PDF scan.';
       }
     }
   } else if (hasGeminiApiKey()) {
@@ -616,11 +625,15 @@ export async function processPdfDocument(
   // THỬ NGHIỆM 2: Nếu không dùng LLM hoặc LLM không trả về mục lục
   if (!usedLlm) {
     if (isScannedPdf) {
-      // PDF scan mà không dùng được LLM Vision (không có API key hoặc mạng lỗi):
-      // Không có text layer để bóc tách bằng regex, giữ tên file và danh sách đề mục rỗng
-      hasExisting = false;
+      // PDF scan mà không dùng được LLM Vision (không có API key hoặc lỗi AI):
+      // Không có text layer để bóc tách bằng regex; giữ nguyên trang gốc (không đóng đè số trang mù)
+      hasExisting = true;
       smartBaseName = baseName;
       headings = [];
+      if (!scanWarningMessage) {
+        scanWarningMessage =
+          'Không thể nhận diện mục lục từ PDF dạng ảnh scan. Hệ thống đã giữ nguyên trang gốc (không đóng đè số trang).';
+      }
     } else {
       onProgress?.('Đang kiểm tra số trang vùng Header / Footer (Cục bộ)...', 40);
       hasExisting = localDetectRes.hasExisting;
@@ -661,6 +674,7 @@ export async function processPdfDocument(
     totalPages: numPages,
     outputs,
     workingContentPdfBytes,
+    warningMessage: scanWarningMessage,
   };
 }
 

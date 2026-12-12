@@ -33,6 +33,7 @@ export interface Translations {
     preservedPagesBadge: string;
     stampedPagesBadge: string;
     pagesSuffix: string;
+    scanWarningTitle: string;
   };
   tocModal: {
     title: string;
@@ -98,6 +99,7 @@ export const translations: Record<Language, Translations> = {
       preservedPagesBadge: 'Giữ nguyên số trang gốc',
       stampedPagesBadge: 'Đóng dấu số trang chân trang',
       pagesSuffix: 'trang',
+      scanWarningTitle: 'Cảnh báo nhận diện PDF Scan',
     },
     tocModal: {
       title: 'Chỉnh sửa danh sách Mục lục',
@@ -161,6 +163,7 @@ export const translations: Record<Language, Translations> = {
       preservedPagesBadge: 'Retained original page numbers',
       stampedPagesBadge: 'Stamped footer page numbers',
       pagesSuffix: 'pages',
+      scanWarningTitle: 'Scanned PDF OCR Warning',
     },
     tocModal: {
       title: 'Edit Table of Contents',

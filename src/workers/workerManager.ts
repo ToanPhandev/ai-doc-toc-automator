@@ -1,3 +1,4 @@
+import { getStoredApiKey } from '../utils/llmTocService';
 import type { WorkerResponse, WorkerTaskRequest } from './docWorker';
 
 export interface DocumentTaskResult {
@@ -8,6 +9,7 @@ export interface DocumentTaskResult {
   paragraphs?: any[];
   hadExistingPageNumbers?: boolean;
   workingContentPdfBytes?: any;
+  warningMessage?: string;
 }
 
 export function canUseWorker(): boolean {
@@ -50,6 +52,7 @@ export function executeTaskWithWorker(
         taskId,
         flow,
         file,
+        apiKey: getStoredApiKey(),
       };
       worker.postMessage(request);
     } catch (err) {

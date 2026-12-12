@@ -10,7 +10,8 @@ import { PDFDocument } from 'pdf-lib';
 import { FALLBACK_GEMINI_MODEL, getActiveGeminiModel } from '../config/aiConfig';
 
 const STORAGE_KEY = 'doc_automator_gemini_api_key';
-const VISION_API_TIMEOUT_MS = 60000; // 60 giây cho luồng Vision OCR đọc hình ảnh PDF Scan
+const VISION_API_TIMEOUT_MS = 90000; // 90 giây cho luồng Vision OCR đọc hình ảnh PDF Scan
+let runtimeApiKeyOverride = '';
 const WORD_CHUNK_TIMEOUT_MS = 25000; // 25 giây cho mỗi khúc Word (hỗ trợ tài liệu dài 1 lượt)
 const WORD_SINGLE_CALL_MAX = 400;
 const WORD_CHUNK_SIZE = 350;
@@ -90,6 +91,7 @@ export interface LlmPdfTocResponse {
   has_existing_page_numbers: boolean;
   toc_items: LlmTocItem[];
   failed_page_ranges?: { startPage: number; endPage: number }[];
+  error_reason?: string;
 }
 
 export interface WordParagraphCandidateInput {
@@ -132,9 +134,17 @@ export function isApiKeyFromEnv(): boolean {
 }
 
 /**
+ * Nạp API key tạm thời trong bộ nhớ (phục vụ Web Worker nơi không có localStorage)
+ */
+export function setRuntimeApiKey(key?: string): void {
+  runtimeApiKeyOverride = (key || '').trim();
+}
+
+/**
  * Lấy API key hiện tại:
  * 1. ƯU TIÊN 1: Đọc từ biến môi trường VITE_GEMINI_API_KEY trong file .env
- * 2. ƯU TIÊN 2: Đọc từ localStorage (nếu người dùng cấu hình thủ công qua giao diện)
+ * 2. ƯU TIÊN 2: Đọc từ runtimeApiKeyOverride (truyền vào Web Worker)
+ * 3. ƯU TIÊN 3: Đọc từ localStorage (nếu người dùng cấu hình thủ công qua giao diện)
  */
 export function getStoredApiKey(): string {
   try {
@@ -144,6 +154,10 @@ export function getStoredApiKey(): string {
     }
   } catch {
     // ignore
+  }
+
+  if (runtimeApiKeyOverride) {
+    return runtimeApiKeyOverride;
   }
 
   try {
@@ -334,9 +348,9 @@ export function splitPageCountIntoScanBatches(
   if (totalPages <= 0) return [];
 
   const isLiteModel = Boolean(model && /lite/i.test(model));
-  const singleMaxPages = isLiteModel ? 25 : PDF_SCAN_SINGLE_CALL_MAX_PAGES;
-  const batchSize = isLiteModel ? 25 : PDF_SCAN_BATCH_SIZE;
-  const maxBatches = isLiteModel ? 6 : PDF_SCAN_MAX_BATCHES;
+  const singleMaxPages = isLiteModel ? 10 : PDF_SCAN_SINGLE_CALL_MAX_PAGES;
+  const batchSize = isLiteModel ? 10 : PDF_SCAN_BATCH_SIZE;
+  const maxBatches = isLiteModel ? 15 : PDF_SCAN_MAX_BATCHES;
 
   if (
     totalPages <= singleMaxPages &&
@@ -640,6 +654,65 @@ async function slicePdfToBase64ForBatch(
   return arrayBufferToBase64(slicedBuffer);
 }
 
+function formatGeminiHttpError(status: number, model: string, apiMessage?: string): string {
+  if (status === 404) {
+    return `Mô hình AI "${model}" không tồn tại hoặc không hỗ trợ (HTTP 404). Vui lòng kiểm tra biến VITE_GEMINI_MODEL trong .env / Vercel.`;
+  }
+  if (status === 429) {
+    return `Đã vượt hạn mức gọi Gemini API cho mô hình "${model}" (HTTP 429). Vui lòng thử lại sau ít phút.`;
+  }
+  if (status === 401 || status === 403) {
+    return `Gemini API Key không hợp lệ hoặc không có quyền truy cập (HTTP ${status}).`;
+  }
+  if (status === 503) {
+    return `Máy chủ Gemini API đang quá tải (HTTP 503). Vui lòng thử lại sau.`;
+  }
+  return `Lỗi Gemini API (${model}, HTTP ${status})${apiMessage ? `: ${apiMessage}` : ''}.`;
+}
+
+function detectMissingArticleNumbers(
+  items: LlmTocItem[],
+  prevMaxArticle?: number
+): number[] {
+  const articleRe = /^(?:điều|article)\s+(\d+)\b/iu;
+  const numsSet = new Set<number>();
+  for (const it of items) {
+    const m = articleRe.exec(it.title.trim());
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > 0) {
+        numsSet.add(n);
+      }
+    }
+  }
+  if (numsSet.size === 0) return [];
+
+  const sorted = Array.from(numsSet).sort((a, b) => a - b);
+  const missing: number[] = [];
+
+  if (prevMaxArticle && prevMaxArticle > 0) {
+    const firstNum = sorted[0];
+    if (firstNum > prevMaxArticle + 1 && firstNum - prevMaxArticle <= 10) {
+      for (let n = prevMaxArticle + 1; n < firstNum; n++) {
+        missing.push(n);
+      }
+    }
+  }
+
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    const diff = curr - prev;
+    if (diff > 1 && diff <= 15) {
+      for (let n = prev + 1; n < curr; n++) {
+        missing.push(n);
+      }
+    }
+  }
+
+  return missing;
+}
+
 async function requestScannedPdfBatchWithGemini(
   apiKey: string,
   model: string,
@@ -647,19 +720,31 @@ async function requestScannedPdfBatchWithGemini(
   fileName: string,
   startPage: number,
   endPage: number,
-  isFirstBatch: boolean
-): Promise<LlmPdfTocResponse | null> {
+  isFirstBatch: boolean,
+  carryOver?: { lastTitle: string; lastPage: number },
+  missingArticlesHint?: number[]
+): Promise<{ data: LlmPdfTocResponse | null; errorReason?: string }> {
   const titleAndPageNumRules = isFirstBatch
-    ? `1. "document_title": BẮT BUỘC LÀ TÊN CHÍNH THỨC CỦA VĂN BẢN (VD: "LUẬT SỞ HỮU TRÍ TUỆ", "BỘ LUẬT DÂN SỰ", "NGHỊ ĐỊNH QUY ĐỊNH CHI TIẾT THI HÀNH MỘT SỐ ĐIỀU CỦA LUẬT CHỨNG KHOÁN", "NGHỊ ĐỊNH Về chứng khoán phái sinh...", "THÔNG TƯ Hướng dẫn thực hiện...").
-   - QUÉT TRỰC TIẾP DÒNG 1 ĐỂ TÌM CÁC TỪ KHÓA QUEN THUỘC (LUẬT, BỘ LUẬT, NGHỊ ĐỊNH, THÔNG TƯ, QUYẾT ĐỊNH, NGHỊ QUYẾT...). BẮT BUỘC PHẢI GHÉP CẢ TỪ KHÓA LOẠI VĂN BẢN ĐÓ VÀO ĐẦU TIÊU ĐỀ!
-   - NẾU TIÊU ĐỀ TÊN VĂN BẢN BỊ TÁCH LÀM NHIỀU DÒNG Ở ĐẦU TRANG NỘI DUNG -> GHÉP LẠI THÀNH 1 TÊN HOÀN CHỈNH.
+    ? `1. "document_title": BẮT BUỘC LÀ TÊN CHÍNH THỨC CỦA VĂN BẢN (VD: "LUẬT NUÔI CON NUÔI", "LUẬT HỘ TỊCH", "BỘ LUẬT DÂN SỰ", "NGHỊ ĐỊNH QUY ĐỊNH CHI TIẾT...").
+   - QUÉT TRỰC TIẾP TRANG 1 ĐỂ TÌM TỪ KHÓA LOẠI VĂN BẢN (LUẬT, BỘ LUẬT, NGHỊ ĐỊNH, THÔNG TƯ, QUYẾT ĐỊNH, NGHỊ QUYẾT...). BẮT BUỘC PHẢI GHÉP CẢ TỪ KHÓA LOẠI VĂN BẢN VÀO ĐẦU TIÊU ĐỀ!
+   - NẾU TIÊU ĐỀ TÊN VĂN BẢN BỊ TÁCH LÀM NHIỀU DÒNG Ở ĐẦU TRANG NỘI DUNG (VD: dòng trên "LUẬT", dòng dưới "NUÔI CON NUÔI") -> GHÉP LẠI THÀNH 1 TÊN HOÀN CHỈNH ("LUẬT NUÔI CON NUÔI").
    - TUYỆT ĐỐI NGHIÊM CẤM đưa tên Điều, Chương, Mục, Phần (như "Điều 1...", "Chương I...", "Phần thứ nhất...") vào trường "document_title".
    - LOẠI BỎ hoàn toàn: Quốc hiệu ("CỘNG HÒA XÃ HỘI..."), Tiêu ngữ ("Độc lập - Tự do..."), số hiệu công văn ("Số: 158/2020/NĐ-CP"), ngày tháng năm, nơi nhận.
 2. "has_existing_page_numbers": QUAN SÁT TRỰC TIẾP TRÊN HÌNH ẢNH CÁC TRANG (đặc biệt là Header ở đỉnh trang hoặc Footer ở đáy trang):
-   - Trả về true: Nếu các trang văn bản gốc ĐÃ CÓ IN SẴN số trang (ví dụ thấy các con số in như 2, 3, 4... ở đỉnh góc trên hoặc ở giữa chân trang).
+   - Trả về true: Nếu các trang văn bản gốc ĐÃ CÓ IN SẴN số trang (ví dụ thấy các con số in như 1, 2, 3, 4... ở đỉnh giữa/góc trên hoặc ở giữa chân trang).
    - Trả về false: Nếu tài liệu hoàn toàn là bản nháp/bản không đánh số trang.`
     : `1. "document_title": Đây là lát cắt tiếp theo của tài liệu dài (từ TRANG VẬT LÝ ${startPage} đến ${endPage} của tài liệu gốc), trả về chuỗi rỗng "".
 2. "has_existing_page_numbers": Trả về false.`;
+
+  const carryOverNote =
+    !isFirstBatch && carryOver
+      ? `\nNGỮ CẢNH NỐI TIẾP: Đợt trước đã đọc đến "${carryOver.lastTitle}" (trang ${carryOver.lastPage}). Hãy tiếp tục quét và liệt kê đầy đủ các đề mục kế tiếp ngay sau đó.`
+      : '';
+
+  const missingHintNote =
+    missingArticlesHint && missingArticlesHint.length > 0
+      ? `\nCHÚ Ý QUÉT BÙ: Lần đọc trước có dấu hiệu bỏ sót các Điều: ${missingArticlesHint.map((n) => `Điều ${n}`).join(', ')}. Hãy kiểm tra kỹ từng trang và liệt kê ĐẦY ĐỦ toàn bộ các đề mục trong lát cắt này (bao gồm các Điều bị sót nêu trên).`
+      : '';
 
   const batchContextNote = isFirstBatch
     ? `Các trang đính kèm là từ TRANG VẬT LÝ 1 đến ${endPage} của tài liệu.`
@@ -668,13 +753,13 @@ async function requestScannedPdfBatchWithGemini(
   const systemInstructions = `
 Bạn là chuyên gia phân tích tài liệu pháp lý, nghị quyết và kỹ thuật chuyên nghiệp (Việt Nam & Quốc tế).
 Tài liệu được cung cấp là tệp PDF dạng ảnh scan (Scanned Document).
-${batchContextNote}
-Nhiệm vụ của bạn: Hãy đọc và nhận diện OCR trực tiếp từ hình ảnh các trang để trích xuất Mục Lục (Table of Contents)${isFirstBatch ? ' và Tiêu Đề Văn Bản chính thức' : ''} với độ chính xác cao nhất.
+${batchContextNote}${carryOverNote}${missingHintNote}
+Nhiệm vụ của bạn: Hãy đọc tuần tự TỪNG TRANG MỘT từ trên xuống dưới (trang ${startPage} -> ${endPage}) và nhận diện OCR trực tiếp từ hình ảnh để trích xuất Mục Lục (Table of Contents)${isFirstBatch ? ' và Tiêu Đề Văn Bản chính thức' : ''} với độ chính xác 100%.
 
 CÁC YÊU CẦU BẮT BUỘC:
 ${titleAndPageNumRules}
 3. "toc_items": Danh sách các đề mục:
-   - YÊU CẦU ĐẦY ĐỦ 100% (QUAN TRỌNG NHẤT): BẮT BUỘC liệt kê ĐẦY ĐỦ TỪNG ĐỀ MỤC MỘT từ trang đầu đến trang cuối của lát cắt (MỌI Phần, MỌI Chương, MỌI Mục, và TỪNG Điều một từ Điều 1 đến Điều cuối cùng, kèm MỌI Phụ lục/Biểu mẫu). TUYỆT ĐỐI NGHIÊM CẤM tóm tắt, rút gọn, bỏ bớt Điều, hay chỉ liệt kê Chương mà bỏ qua các Điều! Nếu văn bản có 30 hoặc 52 Điều thì toc_items PHẢI chứa đủ toàn bộ các Điều đó.
+   - YÊU CẦU ĐẦY ĐỦ 100% (QUAN TRỌNG NHẤT): Quét lần lượt từng trang từ trên xuống dưới, BẮT BUỘC liệt kê ĐẦY ĐỦ TỪNG ĐỀ MỤC MỘT (MỌI Phần, MỌI Chương, MỌI Mục, và TỪNG Điều một liên tục từ đầu đến cuối lát cắt, kèm MỌI Phụ lục/Biểu mẫu). Giữ nguyên tên đầy đủ, TUYỆT ĐỐI KHÔNG cắt bớt, không tóm tắt, không bỏ sót Điều!
    - "level": 1 cho các mục lớn (PHẦN, CHƯƠNG, QUYẾT ĐỊNH, LỜI NÓI ĐẦU, PHỤ LỤC, PART, CHAPTER, APPENDIX...) HOẶC các mục đánh số La Mã dùng dấu gạch ngang/chấm trong Nghị quyết/Chỉ thị/Báo cáo (VD: "I- QUAN ĐIỂM CHỈ ĐẠO", "II- MỤC TIÊU", "III- NHIỆM VỤ, GIẢI PHÁP", "IV- TỔ CHỨC THỰC HIỆN").
    - "level": 2 cho các mục con (MỤC, ĐIỀU, KHOẢN CHÍNH, SECTION, ARTICLE...) HOẶC các tiểu mục đánh số "1.", "1.1.", "1.2.", "2." chỉ khi được in đậm nổi bật làm tiêu đề mục.
    - Tuyệt đối BỎ QUA các đoạn văn liệt kê chữ thường (không in đậm) dù bắt đầu bằng "1.", "2.", "3."... và bỏ qua các dòng gạch phân cách "-----".
@@ -706,7 +791,7 @@ ${titleAndPageNumRules}
           },
         ],
         generationConfig: {
-          temperature: 0.1,
+          temperature: 0,
           maxOutputTokens: 16384,
           response_mime_type: 'application/json',
           response_schema: {
@@ -737,16 +822,23 @@ ${titleAndPageNumRules}
     clearTimeout(timer);
 
     if (!response.ok) {
-      console.warn(`Gemini Vision API (${model}) returned error status:`, response.status);
-      return null;
+      const errJson = await response.json().catch(() => ({}));
+      const apiMsg = errJson?.error?.message as string | undefined;
+      const errorReason = formatGeminiHttpError(response.status, model, apiMsg);
+      console.warn(`Gemini Vision API (${model}) returned error status:`, response.status, apiMsg || '');
+      return { data: null, errorReason };
     }
 
     const data = await response.json();
     const rawJsonText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!rawJsonText) return null;
+    if (!rawJsonText) {
+      return { data: null, errorReason: 'Gemini API trả về nội dung trống.' };
+    }
 
     const parsed: LlmPdfTocResponse = JSON.parse(rawJsonText);
-    if (!parsed.toc_items || !Array.isArray(parsed.toc_items)) return null;
+    if (!parsed.toc_items || !Array.isArray(parsed.toc_items)) {
+      return { data: null, errorReason: 'Dữ liệu mục lục từ Gemini API không đúng định dạng.' };
+    }
 
     parsed.toc_items = parsed.toc_items.map((item) => ({
       title: String(item.title || '').trim(),
@@ -754,23 +846,23 @@ ${titleAndPageNumRules}
       page: Math.max(1, Number(item.page) || startPage),
     }));
 
-    return parsed;
+    return { data: parsed };
   } catch (err: unknown) {
     clearTimeout(timer);
     if (err instanceof Error && err.name === 'AbortError') {
-      console.warn(
-        `Gemini Vision API (${model}) PDF Scan bị timeout sau ${VISION_API_TIMEOUT_MS / 1000}s.`
-      );
-    } else {
-      console.warn(`Lỗi khi gọi Gemini Vision API (${model}) cho PDF Scan:`, err);
+      const errorReason = `Quá thời gian chờ Gemini Vision API (${VISION_API_TIMEOUT_MS / 1000}s).`;
+      console.warn(`Gemini Vision API (${model}) PDF Scan bị timeout sau ${VISION_API_TIMEOUT_MS / 1000}s.`);
+      return { data: null, errorReason };
     }
-    return null;
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`Lỗi khi gọi Gemini Vision API (${model}) cho PDF Scan:`, err);
+    return { data: null, errorReason: `Lỗi kết nối Gemini Vision API: ${msg}` };
   }
 }
 
 /**
  * Nhận diện Mục lục & Tiêu đề cho PDF DẠNG ẢNH SCAN (Scanned / Image-based PDF) bằng Gemini Vision API.
- * Hỗ trợ tự động chia nhiều đợt 15 trang cho tài liệu scan dài (tối đa 90 trang).
+ * Hỗ trợ tự động chia nhiều đợt nhỏ cho tài liệu scan dài và hậu kiểm phát hiện nhảy cóc Điều.
  */
 export async function extractTocFromScannedPdfWithGemini(
   pdfBuffer: ArrayBuffer,
@@ -800,7 +892,15 @@ export async function extractTocFromScannedPdfWithGemini(
       true
     );
     options?.onChunkProgress?.(1, 1, '1');
-    return single;
+    if (!single.data) {
+      return {
+        document_title: '',
+        has_existing_page_numbers: false,
+        toc_items: [],
+        error_reason: single.errorReason || 'Không thể nhận diện PDF scan bằng Gemini Vision API.',
+      };
+    }
+    return single.data;
   }
 
   const batches = splitPageCountIntoScanBatches(totalPages, pdfBuffer.byteLength, model);
@@ -808,46 +908,131 @@ export async function extractTocFromScannedPdfWithGemini(
 
   const batchResults: (LlmPdfTocResponse | null)[] = new Array(batches.length).fill(null);
   let completedBatches = 0;
+  let lastTitle = '';
+  let lastPage = 0;
+  let prevMaxArticle: number | undefined;
+  let lastErrorReason = '';
 
-  for (
-    let idx = 0;
-    idx < batches.length;
-    idx += PDF_SCAN_MAX_CONCURRENT_BATCHES
-  ) {
-    const group = batches.slice(idx, idx + PDF_SCAN_MAX_CONCURRENT_BATCHES);
-    await Promise.all(
-      group.map(async (b, offset) => {
-        const batchIdx = idx + offset;
-        const base64Data = await slicePdfToBase64ForBatch(
-          srcDoc,
-          pdfBuffer,
-          b.startPage,
-          b.endPage,
-          totalPages
-        );
-        const res = await requestScannedPdfBatchWithGemini(
-          apiKey,
-          model,
-          base64Data,
-          fileName,
-          b.startPage,
-          b.endPage,
-          batchIdx === 0
-        );
-        batchResults[batchIdx] = res;
-        completedBatches++;
-        options?.onChunkProgress?.(
-          completedBatches,
-          batches.length,
-          `${b.startPage}-${b.endPage}`
-        );
-      })
+  const articleNumRe = /^(?:điều|article)\s+(\d+)\b/iu;
+
+  const runBatch = async (
+    startPage: number,
+    endPage: number,
+    isFirst: boolean,
+    carryOver?: { lastTitle: string; lastPage: number },
+    missingHint?: number[]
+  ) => {
+    const base64Data = await slicePdfToBase64ForBatch(
+      srcDoc,
+      pdfBuffer,
+      startPage,
+      endPage,
+      totalPages
     );
+    return requestScannedPdfBatchWithGemini(
+      apiKey,
+      model,
+      base64Data,
+      fileName,
+      startPage,
+      endPage,
+      isFirst,
+      carryOver,
+      missingHint
+    );
+  };
+
+  for (let idx = 0; idx < batches.length; idx += PDF_SCAN_MAX_CONCURRENT_BATCHES) {
+    const group = batches.slice(idx, idx + PDF_SCAN_MAX_CONCURRENT_BATCHES);
+    for (let offset = 0; offset < group.length; offset++) {
+      const batchIdx = idx + offset;
+      const b = group[offset];
+      const isFirst = batchIdx === 0;
+      const carryOver = !isFirst && lastTitle ? { lastTitle, lastPage } : undefined;
+
+      let res = await runBatch(b.startPage, b.endPage, isFirst, carryOver);
+
+      // Nếu đợt > 10 trang bị lỗi/timeout -> tự tách đôi và thử lại 1 lần
+      if (!res.data && b.endPage - b.startPage + 1 > 10) {
+        const mid = Math.floor((b.startPage + b.endPage) / 2);
+        const half1 = await runBatch(b.startPage, mid, isFirst, carryOver);
+        const half1Last = half1.data?.toc_items?.[half1.data.toc_items.length - 1];
+        const half2Carry = half1Last
+          ? { lastTitle: half1Last.title, lastPage: half1Last.page }
+          : carryOver;
+        const half2 = await runBatch(mid + 1, b.endPage, false, half2Carry);
+
+        const combinedHalves = [half1.data, half2.data].filter(
+          (d): d is LlmPdfTocResponse => d !== null
+        );
+        if (combinedHalves.length > 0) {
+          res = {
+            data: {
+              document_title: half1.data?.document_title || '',
+              has_existing_page_numbers: Boolean(half1.data?.has_existing_page_numbers),
+              toc_items: mergePdfChunkItems(combinedHalves.flatMap((d) => d.toc_items)),
+            },
+          };
+        } else {
+          lastErrorReason = half2.errorReason || half1.errorReason || res.errorReason || lastErrorReason;
+        }
+      } else if (!res.data && res.errorReason) {
+        lastErrorReason = res.errorReason;
+      }
+
+      // Hậu kiểm phát hiện nhảy cóc Điều -> gọi bổ sung tối đa 1 lần cho đợt này
+      if (res.data && res.data.toc_items.length > 0) {
+        const missing = detectMissingArticleNumbers(res.data.toc_items, prevMaxArticle);
+        if (missing.length > 0) {
+          const retryRes = await runBatch(b.startPage, b.endPage, isFirst, carryOver, missing);
+          if (retryRes.data && retryRes.data.toc_items.length > 0) {
+            res.data = {
+              document_title: res.data.document_title || retryRes.data.document_title,
+              has_existing_page_numbers:
+                res.data.has_existing_page_numbers || retryRes.data.has_existing_page_numbers,
+              toc_items: mergePdfChunkItems([
+                ...res.data.toc_items,
+                ...retryRes.data.toc_items,
+              ]),
+            };
+          }
+        }
+      }
+
+      batchResults[batchIdx] = res.data;
+
+      if (res.data && res.data.toc_items.length > 0) {
+        const lastItem = res.data.toc_items[res.data.toc_items.length - 1];
+        lastTitle = lastItem.title;
+        lastPage = lastItem.page;
+        for (const it of res.data.toc_items) {
+          const m = articleNumRe.exec(it.title.trim());
+          if (m) {
+            const n = Number(m[1]);
+            if (Number.isInteger(n) && (!prevMaxArticle || n > prevMaxArticle)) {
+              prevMaxArticle = n;
+            }
+          }
+        }
+      }
+
+      completedBatches++;
+      options?.onChunkProgress?.(
+        completedBatches,
+        batches.length,
+        `${b.startPage}-${b.endPage}`
+      );
+    }
   }
 
   const succeeded = batchResults.filter((r): r is LlmPdfTocResponse => r !== null);
   if (succeeded.length === 0) {
-    return null;
+    return {
+      document_title: '',
+      has_existing_page_numbers: false,
+      toc_items: [],
+      error_reason: lastErrorReason || 'Không thể nhận diện PDF scan bằng Gemini Vision API.',
+    };
   }
 
   const hasExisting = Boolean(batchResults[0]?.has_existing_page_numbers);

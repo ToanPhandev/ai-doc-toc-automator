@@ -126,7 +126,18 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
 
       {/* Nội dung kết quả khi đã hoàn tất */}
       {job.status === 'done' && (
-        <div className="grid grid-cols-1 gap-6 p-4 sm:p-6 lg:grid-cols-12">
+        <div className="space-y-4 p-4 sm:p-6">
+          {job.warningMessage && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900 sm:text-sm">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+              <div className="min-w-0 break-words">
+                <p className="font-bold">{t.jobCard.scanWarningTitle}</p>
+                <p className="mt-0.5 leading-relaxed text-amber-800">{job.warningMessage}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Cột trái: Bản xem trước Trang Mục lục chuẩn Times New Roman & Tab Leader chấm bi */}
           <div className="lg:col-span-7">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -270,6 +281,7 @@ export const JobCard: React.FC<JobCardProps> = React.memo(({
               </div>
             </div>
           </div>
+        </div>
         </div>
       )}
     </article>

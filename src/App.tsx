@@ -63,6 +63,7 @@ export const App: React.FC = () => {
           totalPages: result.totalPages,
           hadExistingPageNumbers: result.hadExistingPageNumbers,
           outputs: result.outputs,
+          warningMessage: result.warningMessage,
         }));
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Error processing document';
@@ -176,6 +177,7 @@ export const App: React.FC = () => {
         ...prev,
         headings: updatedHeadings,
         outputs: newOutputs,
+        warningMessage: updatedHeadings.length > 0 ? undefined : prev.warningMessage,
       }));
     } else {
       const { buildPdfFlowOutputs, processPdfDocument } = await import('./utils/pdfProcessor');
@@ -194,6 +196,7 @@ export const App: React.FC = () => {
         ...prev,
         headings: updatedHeadings,
         outputs: newOutputs,
+        warningMessage: updatedHeadings.length > 0 ? undefined : prev.warningMessage,
       }));
     }
   };

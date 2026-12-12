@@ -39,4 +39,5 @@ export interface ProcessedJob {
   totalPages?: number;
   outputs: OutputFileItem[];
   errorMessage?: string;
+  warningMessage?: string;
 }
